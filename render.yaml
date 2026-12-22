@@ -1,0 +1,61 @@
+services:
+  - type: web
+    name: guerison-sagesse-site
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_BASE_URL
+        sync: false
+      - key: GOOGLE_SITES_FRAME_ORIGINS
+        value: https://sites.google.com https://*.googleusercontent.com
+      - key: DATABASE_URL
+        sync: false
+      - key: PGSSL
+        value: "true"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD_HASH
+        sync: false
+      - key: STORAGE_ENDPOINT
+        sync: false
+      - key: STORAGE_ACCESS_KEY_ID
+        sync: false
+      - key: STORAGE_SECRET_ACCESS_KEY
+        sync: false
+      - key: STORAGE_REGION
+        sync: false
+      - key: STORAGE_BUCKET
+        sync: false
+      - key: STORAGE_PUBLIC_BASE_URL
+        sync: false
+      - key: STORAGE_FORCE_PATH_STYLE
+        value: "true"
+      - key: WHATSAPP_NUMBER
+        value: "2290197189666"
+      - key: BUSINESS_NAME
+        value: "GUÉRISON SAGESSE DE DIEU"
+      - key: BUSINESS_ADDRESS
+        value: "Maison Elisabeth KAKPO, HEVIE, HOUINME, ABOMEY-CALAVI, ATLANTIQUE, Bénin"
+      - key: BUSINESS_HOURS
+        value: "Lundi au samedi, 08h–19h"
+      - key: META_APP_ID
+        sync: false
+      - key: META_APP_SECRET
+        sync: false
+      - key: META_VERIFY_TOKEN
+        sync: false
+      - key: META_PAGE_ID
+        sync: false
+      - key: META_PAGE_ACCESS_TOKEN
+        sync: false
+      - key: META_GRAPH_VERSION
+        value: v27.0
+      - key: META_SYNC_ENABLED
+        value: "false"
