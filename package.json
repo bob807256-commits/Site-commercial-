@@ -1,4 +1,3 @@
-
 {
   "name": "guerison-sagesse-site",
   "version": "1.0.0",
@@ -8,8 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "admin:hash": "node scripts/hash-password.js",
-    "db:init": "node scripts/init-db.js"
+    "admin:hash": "node hash-password.js",
+    "db:init": "node init-db.js"
   },
   "engines": {
     "node": ">=20"

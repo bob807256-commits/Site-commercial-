@@ -22,7 +22,7 @@ app.use(session({ store:new PgSession({pool,createTableIfMissing:true,tableName:
 const loginLimiter = rateLimit({windowMs:15*60*1000,limit:10,standardHeaders:true,legacyHeaders:false});
 const admin = (req,res,next) => req.session?.adminId ? next() : res.status(401).json({error:'Connexion administrateur requise.'});
 const safePost = (r) => ({...r,views:Number(r.views||0)});
-app.use(express.static(path.join(__dirname,'../public'),{extensions:['html']}));
+app.use(express.static(path.join(__dirname,'public'),{extensions:['html']}));
 app.get('/api/config', (req,res)=>res.json({businessName:cfg.businessName,address:cfg.businessAddress,hours:cfg.businessHours,whatsapp:cfg.whatsapp}));
 app.get('/api/posts', async (req,res)=>{ try { const q=await pool.query('SELECT * FROM posts WHERE published=true ORDER BY pinned DESC,created_at DESC LIMIT 100'); res.json(q.rows.map(safePost)); } catch(e){res.status(500).json({error:'Impossible de charger les publications.'});} });
 app.get('/api/posts/:id', async(req,res)=>{ try { const q=await pool.query('UPDATE posts SET views=views+1 WHERE id=$1 AND published=true RETURNING *',[req.params.id]); if(!q.rowCount)return res.status(404).json({error:'Publication introuvable.'}); res.json(safePost(q.rows[0])); }catch(e){res.status(500).json({error:'Erreur serveur.'});} });
@@ -47,6 +47,6 @@ app.post('/api/admin/posts/:id/facebook',admin,async(req,res)=>{try{const q=awai
 app.get('/webhooks/meta',(req,res)=>{const mode=req.query['hub.mode'],token=req.query['hub.verify_token'],challenge=req.query['hub.challenge'];if(mode==='subscribe'&&token&&token===cfg.meta.verifyToken)return res.status(200).send(challenge);res.sendStatus(403);});
 app.post('/webhooks/meta',async(req,res)=>{const signature=req.get('x-hub-signature-256');if(cfg.meta.appSecret){const expected='sha256='+crypto.createHmac('sha256',cfg.meta.appSecret).update(req.rawBody||Buffer.from('')).digest('hex');if(!signature||signature.length!==expected.length||!crypto.timingSafeEqual(Buffer.from(signature),Buffer.from(expected))){return res.sendStatus(401);}}res.sendStatus(200);try{if(req.body?.object==='page'){for(const entry of req.body.entry||[])for(const change of entry.changes||[])if(change.field==='feed'&&change.value?.item==='post'&&change.value?.post_id){const pagePost=await fetch(`https://graph.facebook.com/${cfg.meta.version}/${change.value.post_id}?fields=id,message&access_token=${cfg.meta.pageToken}`).then(r=>r.json());await meta.ingestFacebookPost(pagePost);}}}catch(e){console.error('Meta webhook:',e.message);}});
 app.get('/health',async(req,res)=>{try{await pool.query('SELECT 1');res.json({ok:true,database:'connected'});}catch(e){res.status(503).json({ok:false,database:'disconnected'});}});
-app.get('/admin',(req,res)=>res.sendFile(path.join(__dirname,'../public/admin.html')));
-app.get('*',(req,res)=>res.sendFile(path.join(__dirname,'../public/index.html')));
+app.get('/admin',(req,res)=>res.sendFile(path.join(__dirname,'public/admin.html')));
+app.get('*',(req,res)=>res.sendFile(path.join(__dirname,'public/index.html')));
 (async()=>{try{if(!cfg.databaseUrl)throw new Error('DATABASE_URL manquante');if(!cfg.sessionSecret||cfg.sessionSecret.includes('CHANGE-ME'))console.warn('ATTENTION : SESSION_SECRET doit être remplacé avant mise en production.');await initDb();app.listen(cfg.port,'0.0.0.0',()=>console.log(`Site lancé sur le port ${cfg.port}`));}catch(e){console.error('Démarrage impossible :',e.message);process.exit(1);}})();
