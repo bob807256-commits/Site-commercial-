@@ -23,6 +23,7 @@ const loginLimiter = rateLimit({windowMs:15*60*1000,limit:10,standardHeaders:tru
 const admin = (req,res,next) => req.session?.adminId ? next() : res.status(401).json({error:'Connexion administrateur requise.'});
 const safePost = (r) => ({...r,views:Number(r.views||0)});
 app.use(express.static(path.join(__dirname,'public'),{extensions:['html']}));
+app.use('/api', (req,res,next)=>{res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');res.set('Expires','0');next();});
 app.get('/api/config', (req,res)=>res.json({businessName:cfg.businessName,address:cfg.businessAddress,hours:cfg.businessHours,whatsapp:cfg.whatsapp}));
 app.get('/api/posts', async (req,res)=>{ try { const q=await pool.query('SELECT * FROM posts WHERE published=true ORDER BY pinned DESC,created_at DESC LIMIT 100'); res.json(q.rows.map(safePost)); } catch(e){res.status(500).json({error:'Impossible de charger les publications.'});} });
 app.get('/api/posts/:id', async(req,res)=>{ try { const q=await pool.query('UPDATE posts SET views=views+1 WHERE id=$1 AND published=true RETURNING *',[req.params.id]); if(!q.rowCount)return res.status(404).json({error:'Publication introuvable.'}); res.json(safePost(q.rows[0])); }catch(e){res.status(500).json({error:'Erreur serveur.'});} });
@@ -46,7 +47,61 @@ app.post('/api/admin/upload',admin,upload.single('file'),async(req,res)=>{if(!re
 app.get('/api/admin/sync-logs',admin,async(req,res)=>{const q=await pool.query('SELECT * FROM sync_logs ORDER BY created_at DESC LIMIT 100');res.json(q.rows);});
 app.post('/api/admin/posts/:id/facebook',admin,async(req,res)=>{try{const q=await pool.query('SELECT * FROM posts WHERE id=$1',[req.params.id]);if(!q.rowCount)return res.status(404).json({error:'Publication introuvable.'});const id=await meta.publishPost(q.rows[0]);res.json({ok:!!id,id});}catch(e){res.status(502).json({error:e.message});}});
 app.get('/webhooks/meta',(req,res)=>{const mode=req.query['hub.mode'],token=req.query['hub.verify_token'],challenge=req.query['hub.challenge'];if(mode==='subscribe'&&token&&token===cfg.meta.verifyToken)return res.status(200).send(challenge);res.sendStatus(403);});
-app.post('/webhooks/meta',async(req,res)=>{const signature=req.get('x-hub-signature-256');if(cfg.meta.appSecret){const expected='sha256='+crypto.createHmac('sha256',cfg.meta.appSecret).update(req.rawBody||Buffer.from('')).digest('hex');if(!signature||signature.length!==expected.length||!crypto.timingSafeEqual(Buffer.from(signature),Buffer.from(expected))){await meta.log('from_facebook','failed',null,null,'Signature refusée : vérifiez META_APP_SECRET.');return res.sendStatus(401);}}res.sendStatus(200);try{await meta.log('from_facebook','success',null,null,'Reçu : '+((req.body?.entry||[]).flatMap(e=>e.changes||[]).map(c=>c.field+'/'+c.value?.item+'/'+c.value?.verb+(String(c.value?.from?.id)===String(cfg.meta.pageId)?' (page)':' (autre auteur)')).join(', ')||'aucun changement'));if(req.body?.object==='page'){for(const entry of req.body.entry||[])for(const change of entry.changes||[])if(change.field==='feed'&&['status','post','photo','video','share'].includes(change.value?.item)&&change.value?.verb==='add'&&String(change.value?.from?.id)===String(cfg.meta.pageId)&&change.value?.post_id){const pagePost=await fetch(`https://graph.facebook.com/${cfg.meta.version}/${change.value.post_id}?fields=id,message&access_token=${cfg.meta.pageToken}`).then(r=>r.json());if(pagePost.error)await meta.log('from_facebook','failed',null,change.value.post_id,pagePost.error.message);await meta.ingestFacebookPost({id:change.value.post_id,message:pagePost.message||change.value.message});}}}catch(e){console.error('Meta webhook:',e.message);await meta.log('from_facebook','failed',null,null,e.message);}});
+app.post('/webhooks/meta',async(req,res)=>{
+  const signature=req.get('x-hub-signature-256');
+  if(cfg.meta.appSecret){
+    const expected='sha256='+crypto.createHmac('sha256',cfg.meta.appSecret).update(req.rawBody||Buffer.from('')).digest('hex');
+    if(!signature||signature.length!==expected.length||!crypto.timingSafeEqual(Buffer.from(signature),Buffer.from(expected))){
+      await meta.log('from_facebook','failed',null,null,'Signature refusée : vérifiez META_APP_SECRET.');
+      return res.sendStatus(401);
+    }
+  }
+  // Meta attend une réponse rapide ; le traitement continue ensuite.
+  res.sendStatus(200);
+  try{
+    if(req.body?.object!=='page') return;
+    for(const entry of req.body.entry||[]){
+      for(const change of entry.changes||[]){
+        const value=change.value||{};
+        if(change.field!=='feed'||!['status','post','photo','video','share'].includes(value.item)) continue;
+        if(String(value.from?.id)!==String(cfg.meta.pageId)) continue;
+        const externalId=value.post_id;
+        if(!externalId) continue;
+
+        if(value.verb==='remove'){
+          const deleted=await pool.query('DELETE FROM posts WHERE facebook_post_id=$1 RETURNING id',[externalId]);
+          await meta.log('from_facebook',deleted.rowCount?'success':'skipped',deleted.rows[0]?.id||null,externalId,
+            deleted.rowCount?'Publication supprimée de Facebook : copie locale supprimée.':'Suppression Facebook reçue, aucune copie locale trouvée.');
+          continue;
+        }
+
+        if(value.verb==='add'||value.verb==='edit'){
+          let pagePost={id:externalId,message:value.message||''};
+          if(cfg.meta.pageToken){
+            const response=await fetch(`https://graph.facebook.com/${cfg.meta.version}/${externalId}?fields=id,message&access_token=${cfg.meta.pageToken}`);
+            const data=await response.json();
+            if(!response.ok||data.error) throw new Error(data.error?.message||'Lecture de la publication Facebook impossible.');
+            pagePost=data;
+          }
+          if(value.verb==='add'){
+            await meta.ingestFacebookPost(pagePost);
+          } else {
+            const title=(pagePost.message||'Publication Facebook').split('\\n')[0].slice(0,180);
+            const updated=await pool.query(
+              "UPDATE posts SET title=$1,body=$2,updated_at=NOW() WHERE facebook_post_id=$3 RETURNING id",
+              [title,pagePost.message||'',externalId]
+            );
+            await meta.log('from_facebook',updated.rowCount?'success':'skipped',updated.rows[0]?.id||null,externalId,
+              updated.rowCount?'Modification Facebook répercutée sur le site.':'Modification Facebook reçue, aucune copie locale trouvée.');
+          }
+        }
+      }
+    }
+  }catch(e){
+    console.error('Meta webhook:',e.message);
+    await meta.log('from_facebook','failed',null,null,e.message);
+  }
+});
 app.get('/health',async(req,res)=>{try{await pool.query('SELECT 1');res.json({ok:true,database:'connected'});}catch(e){res.status(503).json({ok:false,database:'disconnected'});}});
 app.get('/admin',(req,res)=>res.sendFile(path.join(__dirname,'public/admin.html')));
 app.use('/api', (req,res)=>res.status(404).json({error:'Route API introuvable.'}));
