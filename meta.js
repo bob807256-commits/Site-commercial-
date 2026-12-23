@@ -18,29 +18,6 @@ async function publishPost(post) {
     return data.id;
   } catch (e) { await log('to_facebook','failed',post.id,null,e.message); throw e; }
 }
-async function updatePost(post) {
-  if (!cfg.syncEnabled || !cfg.pageId || !cfg.pageToken) {
-    await log('to_facebook','skipped',post.id,post.facebook_post_id,'Synchronisation Meta désactivée ou identifiants manquants.');
-    return null;
-  }
-  if (!post.facebook_post_id) return publishPost(post);
-  try {
-    const params = new URLSearchParams({ message: `${post.title}\n\n${post.body}`, access_token: cfg.pageToken });
-    if (post.link_url) params.set('link', post.link_url);
-    const response = await fetch(`${graph()}/${post.facebook_post_id}`, {
-      method:'POST',
-      headers:{'content-type':'application/x-www-form-urlencoded'},
-      body:params
-    });
-    const data = await response.json();
-    if (!response.ok || data.error) throw new Error(data.error?.message || 'Erreur Graph API lors de la modification.');
-    await log('to_facebook','success',post.id,post.facebook_post_id,'Publication Facebook modifiée.');
-    return post.facebook_post_id;
-  } catch (e) {
-    await log('to_facebook','failed',post.id,post.facebook_post_id,e.message);
-    throw e;
-  }
-}
 async function ingestFacebookPost(item) {
   const externalId = item.id;
   if (!externalId || !item.message) return;
@@ -49,4 +26,4 @@ async function ingestFacebookPost(item) {
   const result = await pool.query(`INSERT INTO posts(title,body,category,published,facebook_post_id,source) VALUES($1,$2,'Facebook',true,$3,'facebook') RETURNING id`, [(item.message.split('\n')[0] || 'Publication Facebook').slice(0,180),item.message,externalId]);
   await log('from_facebook','success',result.rows[0].id,externalId,'Publication Facebook importée.');
 }
-module.exports = { publishPost, updatePost, ingestFacebookPost, log };
+module.exports = { publishPost, ingestFacebookPost, log };
