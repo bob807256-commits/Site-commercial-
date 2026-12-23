@@ -23,12 +23,11 @@ const loginLimiter = rateLimit({windowMs:15*60*1000,limit:10,standardHeaders:tru
 const admin = (req,res,next) => req.session?.adminId ? next() : res.status(401).json({error:'Connexion administrateur requise.'});
 const safePost = (r) => ({...r,views:Number(r.views||0)});
 app.use(express.static(path.join(__dirname,'public'),{extensions:['html']}));
-app.use('/api', (req,res,next)=>{res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');res.set('Expires','0');next();});
+app.use('/api',(req,res,next)=>{res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');res.set('Expires','0');next();});
 app.get('/api/config', (req,res)=>res.json({businessName:cfg.businessName,address:cfg.businessAddress,hours:cfg.businessHours,whatsapp:cfg.whatsapp}));
 app.get('/api/posts', async (req,res)=>{ try { const q=await pool.query('SELECT * FROM posts WHERE published=true ORDER BY pinned DESC,created_at DESC LIMIT 100'); res.json(q.rows.map(safePost)); } catch(e){res.status(500).json({error:'Impossible de charger les publications.'});} });
 app.get('/api/posts/:id', async(req,res)=>{ try { const q=await pool.query('UPDATE posts SET views=views+1 WHERE id=$1 AND published=true RETURNING *',[req.params.id]); if(!q.rowCount)return res.status(404).json({error:'Publication introuvable.'}); res.json(safePost(q.rows[0])); }catch(e){res.status(500).json({error:'Erreur serveur.'});} });
 app.get('/api/products',async(req,res)=>{try{const q=await pool.query('SELECT * FROM products WHERE active=true ORDER BY created_at DESC');res.json(q.rows);}catch(e){res.status(500).json({error:'Impossible de charger les produits.'});}});
-app.get('/api/admin/products',admin,async(req,res)=>{try{const q=await pool.query('SELECT * FROM products ORDER BY created_at DESC');res.json(q.rows);}catch(e){res.status(500).json({error:'Impossible de charger les produits administrateur.'});}});
 app.post('/api/comments',rateLimit({windowMs:60*60*1000,limit:5}),async(req,res)=>{const {postId,visitorName,visitorContact,message}=req.body||{};if(!visitorName||!message||String(message).length>3000)return res.status(400).json({error:'Nom et message requis (3 000 caractères maximum).'});const token=crypto.randomBytes(32).toString('hex');const hash=crypto.createHash('sha256').update(token).digest('hex');try{await pool.query('INSERT INTO private_comments(post_id,visitor_name,visitor_contact,message,visitor_token_hash) VALUES($1,$2,$3,$4,$5)',[postId||null,String(visitorName).slice(0,120),String(visitorContact||'').slice(0,160),String(message),hash]);res.status(201).json({message:'Commentaire privé envoyé.',receipt:token});}catch(e){res.status(500).json({error:'Envoi impossible.'});}});
 app.get('/api/my-comments/:receipt',async(req,res)=>{const hash=crypto.createHash('sha256').update(req.params.receipt).digest('hex');try{const q=await pool.query('SELECT id,visitor_name,message,status,created_at FROM private_comments WHERE visitor_token_hash=$1 ORDER BY created_at DESC',[hash]);res.json(q.rows);}catch(e){res.status(500).json({error:'Lecture impossible.'});}});
 app.post('/api/admin/login',loginLimiter,async(req,res)=>{const email=String(req.body.email||'').toLowerCase();const password=String(req.body.password||'');try{const q=await pool.query('SELECT id,email,password_hash FROM admins WHERE email=$1',[email]);if(!q.rowCount||!(await bcrypt.compare(password,q.rows[0].password_hash)))return res.status(401).json({error:'Identifiants incorrects.'});req.session.adminId=q.rows[0].id;req.session.adminEmail=q.rows[0].email;res.json({ok:true,email:q.rows[0].email});}catch(e){res.status(500).json({error:'Connexion indisponible.'});}});
@@ -56,7 +55,6 @@ app.post('/webhooks/meta',async(req,res)=>{
       return res.sendStatus(401);
     }
   }
-  // Meta attend une réponse rapide ; le traitement continue ensuite.
   res.sendStatus(200);
   try{
     if(req.body?.object!=='page') return;
@@ -67,14 +65,12 @@ app.post('/webhooks/meta',async(req,res)=>{
         if(String(value.from?.id)!==String(cfg.meta.pageId)) continue;
         const externalId=value.post_id;
         if(!externalId) continue;
-
         if(value.verb==='remove'){
           const deleted=await pool.query('DELETE FROM posts WHERE facebook_post_id=$1 RETURNING id',[externalId]);
           await meta.log('from_facebook',deleted.rowCount?'success':'skipped',deleted.rows[0]?.id||null,externalId,
             deleted.rowCount?'Publication supprimée de Facebook : copie locale supprimée.':'Suppression Facebook reçue, aucune copie locale trouvée.');
           continue;
         }
-
         if(value.verb==='add'||value.verb==='edit'){
           let pagePost={id:externalId,message:value.message||''};
           if(cfg.meta.pageToken){
@@ -85,7 +81,7 @@ app.post('/webhooks/meta',async(req,res)=>{
           }
           if(value.verb==='add'){
             await meta.ingestFacebookPost(pagePost);
-          } else {
+          }else{
             const title=(pagePost.message||'Publication Facebook').split('\\n')[0].slice(0,180);
             const updated=await pool.query(
               "UPDATE posts SET title=$1,body=$2,updated_at=NOW() WHERE facebook_post_id=$3 RETURNING id",
@@ -104,6 +100,5 @@ app.post('/webhooks/meta',async(req,res)=>{
 });
 app.get('/health',async(req,res)=>{try{await pool.query('SELECT 1');res.json({ok:true,database:'connected'});}catch(e){res.status(503).json({ok:false,database:'disconnected'});}});
 app.get('/admin',(req,res)=>res.sendFile(path.join(__dirname,'public/admin.html')));
-app.use('/api', (req,res)=>res.status(404).json({error:'Route API introuvable.'}));
 app.get('*',(req,res)=>res.sendFile(path.join(__dirname,'public/index.html')));
 (async()=>{try{if(!cfg.databaseUrl)throw new Error('DATABASE_URL manquante');if(!cfg.sessionSecret||cfg.sessionSecret.includes('CHANGE-ME'))console.warn('ATTENTION : SESSION_SECRET doit être remplacé avant mise en production.');await initDb();app.listen(cfg.port,'0.0.0.0',()=>console.log(`Site lancé sur le port ${cfg.port}`));}catch(e){console.error('Démarrage impossible :',e.message);process.exit(1);}})();

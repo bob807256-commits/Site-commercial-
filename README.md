@@ -1,6 +1,6 @@
 # GUÉRISON SAGESSE DE DIEU — site commercial dynamique
 
-Application web autonome (site public dans `public/` + espace administrateur) conçue pour être déployée sur Render, avec PostgreSQL Neon, stockage objet compatible S3 et points d'intégration Meta/Facebook. Elle peut être intégrée dans Google Sites par iframe.
+Application web autonome (site public + espace administrateur) conçue pour être déployée sur Render, avec PostgreSQL Neon, stockage objet compatible S3 et points d'intégration Meta/Facebook. Elle peut être intégrée dans Google Sites par iframe.
 
 > Ce dépôt est indépendant de l'ancien assistant IA WhatsApp. Ne réutilisez pas le dépôt, les variables d'environnement ou le service Render de l'assistant.
 
@@ -82,7 +82,7 @@ Le fichier `render.yaml` donne une base de configuration Blueprint. Les valeurs 
 ## 5. Configuration Neon
 
 - Utilisez la chaîne Postgres de votre projet Neon dans `DATABASE_URL`.
-- Le schéma SQL est dans `schema.sql` à la racine et est appliqué automatiquement au démarrage.
+- Le schéma SQL est dans `db/schema.sql` et est appliqué automatiquement au démarrage.
 - Copiez séparément les cinq paramètres Storage dans les variables Render correspondantes.
 - Ne créez pas une deuxième base Render : le projet utilise Neon.
 
