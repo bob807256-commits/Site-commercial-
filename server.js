@@ -34,8 +34,46 @@ app.post('/api/admin/login',loginLimiter,async(req,res)=>{const email=String(req
 app.post('/api/admin/logout',admin,(req,res)=>req.session.destroy(()=>res.json({ok:true})));
 app.get('/api/admin/me',(req,res)=>res.json({authenticated:!!req.session?.adminId,email:req.session?.adminEmail||null}));
 app.get('/api/admin/posts',admin,async(req,res)=>{const q=await pool.query('SELECT * FROM posts ORDER BY created_at DESC LIMIT 200');res.json(q.rows);});
-app.post('/api/admin/posts',admin,async(req,res)=>{const {title,body,category,linkUrl,published,pinned,mediaUrl,mediaType,productIds}=req.body||{};if(!title)return res.status(400).json({error:'Titre requis.'});const c=await pool.connect();try{await c.query('BEGIN');const q=await c.query('INSERT INTO posts(title,body,category,link_url,published,pinned,media_url,media_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',[title,body||'',category||'Actualités',linkUrl||null,published!==false,!!pinned,mediaUrl||null,mediaType||null]);for(const id of (Array.isArray(productIds)?productIds:[]))await c.query('INSERT INTO post_products(post_id,product_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[q.rows[0].id,id]);await c.query('COMMIT');if(req.body.publishToFacebook)meta.publishPost(q.rows[0]).catch(()=>{});res.status(201).json(q.rows[0]);}catch(e){await c.query('ROLLBACK');res.status(500).json({error:'Création impossible.'});}finally{c.release();}});
-app.put('/api/admin/posts/:id',admin,async(req,res)=>{const {title,body,category,linkUrl,mediaUrl,mediaType,published,pinned}=req.body||{};try{const q=await pool.query('UPDATE posts SET title=COALESCE($1,title),body=COALESCE($2,body),category=COALESCE($3,category),link_url=$4,media_url=$5,media_type=$6,published=COALESCE($7,published),pinned=COALESCE($8,pinned),updated_at=NOW() WHERE id=$9 RETURNING *',[title,body,category,linkUrl||null,mediaUrl||null,mediaType||null,published,pinned,req.params.id]);if(!q.rowCount)return res.status(404).json({error:'Introuvable.'});res.json(q.rows[0]);}catch(e){res.status(500).json({error:'Modification impossible.'});}});
+app.post('/api/admin/posts',admin,async(req,res)=>{
+  const {title,body,category,linkUrl,published,pinned,mediaUrl,mediaType,productIds,publishToFacebook}=req.body||{};
+  if(!title)return res.status(400).json({error:'Titre requis.'});
+  const c=await pool.connect();
+  try{
+    await c.query('BEGIN');
+    const q=await c.query('INSERT INTO posts(title,body,category,link_url,published,pinned,media_url,media_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
+      [title,body||'',category||'Actualités',linkUrl||null,published!==false,!!pinned,mediaUrl||null,mediaType||null]);
+    for(const id of (Array.isArray(productIds)?productIds:[]))
+      await c.query('INSERT INTO post_products(post_id,product_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[q.rows[0].id,id]);
+    await c.query('COMMIT');
+    let facebook={status:'not_requested'};
+    if(publishToFacebook){
+      try{
+        const facebookId=await meta.publishPost(q.rows[0]);
+        facebook=facebookId?{status:'sent',id:facebookId}:{status:'skipped',message:'Synchronisation Meta désactivée ou identifiants manquants. Vérifiez META_SYNC_ENABLED et les variables META_* dans Render.'};
+      }catch(error){facebook={status:'failed',message:error.message};}
+    }
+    res.status(201).json({...q.rows[0],facebook});
+  }catch(e){
+    await c.query('ROLLBACK');
+    res.status(500).json({error:'Création impossible.'});
+  }finally{c.release();}
+});
+app.put('/api/admin/posts/:id',admin,async(req,res)=>{
+  const {title,body,category,linkUrl,mediaUrl,mediaType,published,pinned,publishToFacebook}=req.body||{};
+  try{
+    const q=await pool.query('UPDATE posts SET title=COALESCE($1,title),body=COALESCE($2,body),category=COALESCE($3,category),link_url=$4,media_url=$5,media_type=$6,published=COALESCE($7,published),pinned=COALESCE($8,pinned),updated_at=NOW() WHERE id=$9 RETURNING *',
+      [title,body,category,linkUrl||null,mediaUrl||null,mediaType||null,published,pinned,req.params.id]);
+    if(!q.rowCount)return res.status(404).json({error:'Introuvable.'});
+    let facebook={status:'not_requested'};
+    if(publishToFacebook){
+      try{
+        const facebookId=await meta.updatePost(q.rows[0]);
+        facebook=facebookId?{status:'sent',id:facebookId}:{status:'skipped',message:'Synchronisation Meta désactivée ou identifiants manquants. Vérifiez META_SYNC_ENABLED et les variables META_* dans Render.'};
+      }catch(error){facebook={status:'failed',message:error.message};}
+    }
+    res.json({...q.rows[0],facebook});
+  }catch(e){res.status(500).json({error:'Modification impossible.'});}
+});
 app.delete('/api/admin/posts/:id',admin,async(req,res)=>{await pool.query('DELETE FROM posts WHERE id=$1',[req.params.id]);res.json({ok:true});});
 app.post('/api/admin/products',admin,async(req,res)=>{const {name,description,priceLabel,imageUrl,category}=req.body||{};if(!name)return res.status(400).json({error:'Nom requis.'});const q=await pool.query('INSERT INTO products(name,description,price_label,image_url,category) VALUES($1,$2,$3,$4,$5) RETURNING *',[name,description||'',priceLabel||'',imageUrl||null,category||'Produits']);res.status(201).json(q.rows[0]);});
 app.put('/api/admin/products/:id',admin,async(req,res)=>{const {name,description,priceLabel,imageUrl,category,active}=req.body||{};const q=await pool.query('UPDATE products SET name=COALESCE($1,name),description=COALESCE($2,description),price_label=COALESCE($3,price_label),image_url=$4,category=COALESCE($5,category),active=COALESCE($6,active),updated_at=NOW() WHERE id=$7 RETURNING *',[name,description,priceLabel,imageUrl||null,category,active,req.params.id]);res.json(q.rows[0]||null);});
@@ -62,13 +100,12 @@ app.post('/webhooks/meta',async(req,res)=>{
       for(const change of entry.changes||[]){
         const value=change.value||{};
         if(change.field!=='feed'||!['status','post','photo','video','share'].includes(value.item)) continue;
-        if(String(value.from?.id)!==String(cfg.meta.pageId)) continue;
+        if(String(value.from?.id)!==String(cfg.meta.pageId)||!value.post_id) continue;
         const externalId=value.post_id;
-        if(!externalId) continue;
         if(value.verb==='remove'){
-          const deleted=await pool.query('DELETE FROM posts WHERE facebook_post_id=$1 RETURNING id',[externalId]);
-          await meta.log('from_facebook',deleted.rowCount?'success':'skipped',deleted.rows[0]?.id||null,externalId,
-            deleted.rowCount?'Publication supprimée de Facebook : copie locale supprimée.':'Suppression Facebook reçue, aucune copie locale trouvée.');
+          const removed=await pool.query('DELETE FROM posts WHERE facebook_post_id=$1 RETURNING id',[externalId]);
+          await meta.log('from_facebook',removed.rowCount?'success':'skipped',removed.rows[0]?.id||null,externalId,
+            removed.rowCount?'Publication supprimée sur Facebook : copie locale supprimée.':'Suppression Facebook reçue, aucune copie locale trouvée.');
           continue;
         }
         if(value.verb==='add'||value.verb==='edit'){
@@ -79,14 +116,12 @@ app.post('/webhooks/meta',async(req,res)=>{
             if(!response.ok||data.error) throw new Error(data.error?.message||'Lecture de la publication Facebook impossible.');
             pagePost=data;
           }
+          const message=pagePost.message||value.message||'';
           if(value.verb==='add'){
-            await meta.ingestFacebookPost(pagePost);
+            await meta.ingestFacebookPost({id:externalId,message});
           }else{
-            const title=(pagePost.message||'Publication Facebook').split('\\n')[0].slice(0,180);
-            const updated=await pool.query(
-              "UPDATE posts SET title=$1,body=$2,updated_at=NOW() WHERE facebook_post_id=$3 RETURNING id",
-              [title,pagePost.message||'',externalId]
-            );
+            const title=(message.split('\n')[0]||'Publication Facebook').slice(0,180);
+            const updated=await pool.query('UPDATE posts SET title=$1,body=$2,updated_at=NOW() WHERE facebook_post_id=$3 RETURNING id',[title,message,externalId]);
             await meta.log('from_facebook',updated.rowCount?'success':'skipped',updated.rows[0]?.id||null,externalId,
               updated.rowCount?'Modification Facebook répercutée sur le site.':'Modification Facebook reçue, aucune copie locale trouvée.');
           }
