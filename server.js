@@ -22,6 +22,16 @@ app.use(session({ store:new PgSession({pool,createTableIfMissing:true,tableName:
 const loginLimiter = rateLimit({windowMs:15*60*1000,limit:10,standardHeaders:true,legacyHeaders:false});
 const admin = (req,res,next) => req.session?.adminId ? next() : res.status(401).json({error:'Connexion administrateur requise.'});
 const safePost = (r) => ({...r,views:Number(r.views||0)});
+const escHtml=v=>String(v).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// Chaque texte fixe de index.html (hors scripts et styles) est repéré par sa valeur d'origine.
+const textRe=/(<(script|style)\b[\s\S]*?<\/\2>|<!--[\s\S]*?-->)|>([^<>]*\p{L}[^<>]*)<|((?:placeholder=|name="description" content=)")([^"]*)"/gu;
+const readPage=()=>require('fs').readFileSync(path.join(__dirname,'public/index.html'),'utf8');
+const readTexts=async()=>(await pool.query('SELECT data FROM site_seo WHERE id=1')).rows[0]?.data?.texts||{};
+function listTexts(html){const head=html.indexOf('</header>'),foot=html.indexOf('<footer'),seen=new Map();
+for(const m of html.matchAll(textRe)){const v=(m[3]??m[5])?.trim();if(!v||seen.has(v))continue;seen.set(v,foot>-1&&m.index>=foot?'Pied de page':m.index<head?'En-tête':'Corps');}
+return [...seen].map(([original,section])=>({original,section}));}
+function applyTexts(html,texts){return html.replace(textRe,(all,skip,tag,node,attr,val)=>{if(skip)return all;const raw=node??val,key=raw.trim(),v=Object.hasOwn(texts,key)?texts[key]:'';if(!v)return all;const out=raw.replace(key,()=>escHtml(v));return node!==undefined?'>'+out+'<':attr+out+'"';});}
+app.get(['/','/index.html'],async(req,res)=>{let html=readPage();try{html=applyTexts(html,await readTexts());}catch(e){console.error('Textes:',e.message);}res.type('html').send(html);});
 app.use(express.static(path.join(__dirname,'public'),{extensions:['html']}));
 app.get('/api/config', (req,res)=>res.json({businessName:cfg.businessName,address:cfg.businessAddress,hours:cfg.businessHours,whatsapp:cfg.whatsapp}));
 app.get('/api/posts', async (req,res)=>{ try { const q=await pool.query('SELECT * FROM posts WHERE published=true ORDER BY (pinned AND (pinned_until IS NULL OR pinned_until>NOW())) DESC, CASE WHEN pinned AND pinned_until<=NOW() THEN pinned_until ELSE created_at END DESC LIMIT 100'); res.json(q.rows.map(r=>safePost({...r,pinned:r.pinned&&(!r.pinned_until||new Date(r.pinned_until)>new Date())}))); } catch(e){res.status(500).json({error:'Impossible de charger les publications.'});} });
@@ -41,6 +51,12 @@ app.put('/api/admin/products/:id',admin,async(req,res)=>{const {name,description
 app.delete('/api/admin/products/:id',admin,async(req,res)=>{await pool.query('DELETE FROM products WHERE id=$1',[req.params.id]);res.json({ok:true});});
 app.get('/api/admin/comments',admin,async(req,res)=>{const q=await pool.query('SELECT id,post_id,visitor_name,visitor_contact,message,status,created_at FROM private_comments ORDER BY created_at DESC LIMIT 300');res.json(q.rows);});
 app.patch('/api/admin/comments/:id',admin,async(req,res)=>{const status=['new','read','answered','archived'].includes(req.body.status)?req.body.status:'new';const q=await pool.query('UPDATE private_comments SET status=$1 WHERE id=$2 RETURNING id,status',[status,req.params.id]);res.json(q.rows[0]||null);});
+const direct=fn=>async(req,res)=>{try{res.json(await fn(req.body||{}));}catch(e){res.status(503).json({error:e.message});}};
+app.post('/api/admin/upload/start',admin,direct(b=>storage.start(b.name)));
+app.post('/api/admin/upload/part',admin,direct(async b=>({url:await storage.signPart(b.key,b.uploadId,b.partNumber)})));
+app.post('/api/admin/upload/complete',admin,direct(async b=>({url:await storage.complete(b.key,b.uploadId,b.count)})));
+app.get('/api/admin/texts',admin,async(req,res)=>{try{const t=await readTexts();res.json(listTexts(readPage()).map(x=>({...x,value:t[x.original]||''})));}catch(e){res.status(500).json({error:e.message});}});
+app.put('/api/admin/texts',admin,async(req,res)=>{try{const texts=Object.fromEntries(Object.entries(req.body?.texts||{}).map(([k,v])=>[k,String(v).trim().slice(0,5000)]).filter(([,v])=>v));await pool.query('INSERT INTO site_seo(id,data) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET data=$1',[JSON.stringify({texts})]);res.json({ok:true});}catch(e){res.status(500).json({error:e.message});}});
 app.post('/api/admin/upload',admin,upload.single('file'),async(req,res)=>{if(!req.file)return res.status(400).json({error:'Fichier image ou vidéo requis.'});try{const result=await storage.upload(req.file.buffer,req.file.originalname,req.file.mimetype);res.status(201).json({...result,type:req.file.mimetype.startsWith('video/')?'video':'image'});}catch(e){res.status(503).json({error:e.message});}});
 app.get('/api/admin/sync-logs',admin,async(req,res)=>{const q=await pool.query('SELECT * FROM sync_logs ORDER BY created_at DESC LIMIT 100');res.json(q.rows);});
 app.post('/api/admin/posts/:id/facebook',admin,async(req,res)=>{try{const q=await pool.query('SELECT * FROM posts WHERE id=$1',[req.params.id]);if(!q.rowCount)return res.status(404).json({error:'Publication introuvable.'});const id=await meta.publishPost(q.rows[0]);res.json({ok:!!id,id});}catch(e){res.status(502).json({error:e.message});}});
@@ -49,4 +65,4 @@ app.post('/webhooks/meta',async(req,res)=>{const signature=req.get('x-hub-signat
 app.get('/health',async(req,res)=>{try{await pool.query('SELECT 1');res.json({ok:true,database:'connected'});}catch(e){res.status(503).json({ok:false,database:'disconnected'});}});
 app.get('/admin',(req,res)=>res.sendFile(path.join(__dirname,'public/admin.html')));
 app.get('*',(req,res)=>res.sendFile(path.join(__dirname,'public/index.html')));
-(async()=>{try{if(!cfg.databaseUrl)throw new Error('DATABASE_URL manquante');if(!cfg.sessionSecret||cfg.sessionSecret.includes('CHANGE-ME'))console.warn('ATTENTION : SESSION_SECRET doit être remplacé avant mise en production.');await initDb();await pool.query('ALTER TABLE posts ADD COLUMN IF NOT EXISTS pinned_until TIMESTAMPTZ');app.listen(cfg.port,'0.0.0.0',()=>console.log(`Site lancé sur le port ${cfg.port}`));}catch(e){console.error('Démarrage impossible :',e.message);process.exit(1);}})();
+(async()=>{try{if(!cfg.databaseUrl)throw new Error('DATABASE_URL manquante');if(!cfg.sessionSecret||cfg.sessionSecret.includes('CHANGE-ME'))console.warn('ATTENTION : SESSION_SECRET doit être remplacé avant mise en production.');await initDb();await pool.query('CREATE TABLE IF NOT EXISTS site_seo (id INT PRIMARY KEY, data JSONB NOT NULL)');await pool.query('ALTER TABLE posts ADD COLUMN IF NOT EXISTS pinned_until TIMESTAMPTZ');app.listen(cfg.port,'0.0.0.0',()=>console.log(`Site lancé sur le port ${cfg.port}`));}catch(e){console.error('Démarrage impossible :',e.message);process.exit(1);}})();

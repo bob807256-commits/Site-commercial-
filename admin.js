@@ -11,3 +11,28 @@ const pinBox=document.createElement('div');pinBox.innerHTML='<label>Épingler ju
 $('#postForm').elements.pinned.closest('label').after(pinBox);
 function pinShow(){const e=$('#postForm').elements,d=e.pinned.checked&&e.pinMode.value==='date';pinBox.hidden=!e.pinned.checked;e.pinDate.closest('label').hidden=!d;e.pinDate.required=d;}
 $('#postForm').addEventListener('change',pinShow);pinShow();
+
+const up=$('#uploadForm'),one=up.elements.file;
+one.required=false;one.multiple=true;one.removeAttribute('accept');
+one.insertAdjacentHTML('afterend','<label>Ou un dossier complet<input type="file" name="folder" webkitdirectory multiple></label><label><input type="checkbox" name="publish"> Publier chaque photo ou vidéo sur le site</label>');
+const post=(u,b)=>api(u,{method:'POST',body:JSON.stringify(b)});
+async function sendPart(info,n,blob){for(let t=1;;t++){try{const {url}=await post('/api/admin/upload/part',{key:info.key,uploadId:info.uploadId,partNumber:n});const r=await fetch(url,{method:'PUT',body:blob});if(!r.ok)throw Error('Stockage : erreur '+r.status);return;}catch(e){if(t>=5)throw e;await new Promise(ok=>setTimeout(ok,t*3000));}}}
+up.onsubmit=async e=>{e.preventDefault();
+const files=[...one.files,...up.elements.folder.files].filter(f=>f.size&&!f.name.startsWith('.'));
+if(!files.length)return status('#uploadStatus','Choisissez des fichiers ou un dossier.');
+const btn=up.querySelector('button'),urls=[],failed=[];btn.disabled=true;
+for(const [i,f] of files.entries()){try{
+const info=await post('/api/admin/upload/start',{name:f.name});
+const size=Math.max(16*1024*1024,Math.ceil(f.size/9000)),count=Math.ceil(f.size/size);
+for(let n=1;n<=count;n++){status('#uploadStatus',`Fichier ${i+1}/${files.length} : ${f.name} (${Math.round((n-1)/count*100)} %). Gardez cette page ouverte.`);await sendPart(info,n,f.slice((n-1)*size,n*size));}
+const {url}=await post('/api/admin/upload/complete',{key:info.key,uploadId:info.uploadId,count});urls.push(url);$('#uploadedUrl').value=url;
+const kind=info.type.split('/')[0];
+if(up.elements.publish.checked&&(kind==='image'||kind==='video'))await post('/api/admin/posts',{title:f.name.replace(/\.[^.]+$/,'').slice(0,180),mediaUrl:url,mediaType:kind});
+}catch(err){failed.push(f.name+' : '+err.message);}}
+btn.disabled=false;status('#uploadStatus',`${urls.length} fichier(s) envoyé(s).`+(failed.length?` Échecs : ${failed.join(' | ')}`:''));loadPosts();};
+
+const ed=document.createElement('details');ed.innerHTML='<summary><strong>Modifier les textes du site</strong></summary><form><div></div><button class="btn btn-dark" disabled>Enregistrer</button><p class="form-status">Un champ vide garde le texte d’origine.</p></form>';
+$('#uploadForm').parentElement.after(ed);
+const ef=ed.querySelector('form'),list=ef.querySelector('div'),say=t=>ef.querySelector('.form-status').textContent=t;
+ed.addEventListener('toggle',async()=>{if(!ed.open||list.children.length)return;try{const items=await api('/api/admin/texts');for(const name of ['En-tête','Corps','Pied de page']){const h=document.createElement('h3');h.textContent=name;list.append(h);for(const x of items.filter(i=>i.section===name)){const l=document.createElement('label'),t=document.createElement('textarea');l.textContent=x.original;t.dataset.original=x.original;t.value=x.value;t.placeholder=x.original;l.append(t);list.append(l);}}ef.querySelector('button').disabled=false;}catch(e){say(e.message);}});
+ef.onsubmit=async e=>{e.preventDefault();try{const texts=Object.fromEntries([...list.querySelectorAll('textarea')].map(t=>[t.dataset.original,t.value]));await api('/api/admin/texts',{method:'PUT',body:JSON.stringify({texts})});say('Enregistré. Rechargez le site.');}catch(err){say(err.message);}};
